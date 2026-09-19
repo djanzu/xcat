@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<style>
+  body { font: 13px/1.7 -apple-system, "Hiragino Sans", sans-serif; width: 260px; margin: 0; padding: 14px; }
+  h1 { font-size: 14px; margin: 0 0 10px; }
+  label { display: block; margin: 8px 0; }
+  input[type="range"] { width: 100%; }
+  .hint { color: #666; font-size: 11px; margin-top: 2px; }
+</style>
+</head>
+<body>
+  <h1>xcat - 分割画像の連結</h1>
+  <label><input type="checkbox" id="autoMerge"> 自動で連結表示にする</label>
+  <label>
+    判定の厳しさ: <output id="thOut"></output>
+    <input type="range" id="minQuality" min="0.1" max="0.7" step="0.05">
+    <div class="hint">大きいほど厳しく、関係ない画像を連結しにくくなります。分割画像が連結されないときは小さくしてください。</div>
+  </label>
+  <label>
+    表示解像度
+    <select id="displayName">
+      <option value="medium">medium (軽い)</option>
+      <option value="large">large (標準)</option>
+      <option value="orig">orig (原寸・重い)</option>
+    </select>
+  </label>
+  <div class="hint">変更後はタイムラインを再読み込みしてください。</div>
+  <script src="popup.js"></script>
+</body>
+</html>
