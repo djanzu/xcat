@@ -5,7 +5,7 @@
   const DEFAULTS = {
     autoMerge: true,      // 判定できたら自動で連結表示にする
     minQuality: 0.35,     // 継ぎ目の一致度の下限(大きいほど厳しい / -1.0〜1.0)
-    maxImages: 6,         // 連結対象にする最大枚数
+    maxImages: 20,        // 連結対象にする最大枚数
     displayName: "large", // 表示に使う解像度 (small/medium/large/orig)
   };
   let settings = { ...DEFAULTS };
@@ -66,6 +66,7 @@
   }
 
   function permutations(n) {
+    if (n > 6) return [];
     const out = [];
     const arr = Array.from({ length: n }, (_, i) => i);
     const rec = (cur, rest) => {
@@ -165,6 +166,59 @@
     return worst;
   }
 
+  // 枝刈り付きバックトラッキング探索 (7枚以上または順不同配置の高速解決)
+  function solveLayoutBacktrack(cols, rows, n, seamH, seamV, need, currentBestQuality, maxSteps = 5000) {
+    const grid = new Int32Array(n).fill(-1);
+    const used = new Uint8Array(n);
+    let steps = 0;
+    let bestOrder = null;
+    let bestQuality = currentBestQuality;
+
+    function dfs(pos, currentWorst) {
+      if (++steps > maxSteps) return;
+      if (pos === n) {
+        if (currentWorst > bestQuality) {
+          bestQuality = currentWorst;
+          bestOrder = Array.from(grid);
+        }
+        return;
+      }
+
+      const r = Math.floor(pos / cols);
+      const c = pos % cols;
+
+      for (let i = 0; i < n; i++) {
+        if (used[i]) continue;
+
+        let worst = currentWorst;
+        if (c > 0) {
+          const left = grid[pos - 1];
+          const q = seamH[left][i];
+          if (q < need) continue;
+          if (q < worst) worst = q;
+        }
+        if (r > 0) {
+          const top = grid[pos - cols];
+          const q = seamV[top][i];
+          if (q < need) continue;
+          if (q < worst) worst = q;
+        }
+
+        if (worst <= bestQuality) continue;
+
+        grid[pos] = i;
+        used[i] = 1;
+        dfs(pos + 1, worst);
+        used[i] = 0;
+        grid[pos] = -1;
+        if (bestQuality >= 0.85) break;
+      }
+    }
+
+    dfs(0, Infinity);
+    return { order: bestOrder, quality: bestQuality };
+  }
+
   // 連結できる並べ方を探す。見つからなければ null。
   function detectLayout(profiles) {
     const n = profiles.length;
@@ -182,22 +236,102 @@
     }
     if (!layouts.length) return null;
 
-    const perms = permutations(n);
-    let best = null;
-    for (const { cols, rows } of layouts) {
-      for (const order of perms) {
-        const quality = scoreLayout(profiles, order, cols, rows);
-        // 投稿された順番どおりであることが多いので、同点なら元の順を優先する
-        const isIdentity = order.every((v, i) => v === i);
-        const weighted = quality + (isIdentity ? IDENTITY_BONUS : 0);
-        if (!best || weighted > best.weighted) {
-          best = { cols, rows, order, quality, weighted };
+    // 2枚だけのときは継ぎ目が1本しかなく誤判定しやすいので厳しめにする
+    const need = settings.minQuality + (n === 2 ? 0.1 : 0);
+
+    // 継ぎ目の事前計算テーブル (高速化と枝刈り用)
+    const seamH = Array.from({ length: n }, () => new Float32Array(n));
+    const seamV = Array.from({ length: n }, () => new Float32Array(n));
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; j < n; j++) {
+        if (i !== j) {
+          seamH[i][j] = seamQuality(profiles[i].right, profiles[j].left);
+          seamV[i][j] = seamQuality(profiles[i].bottom, profiles[j].top);
         }
       }
     }
+
+    const scoreOrder = (order, cols, rows) => {
+      let worst = Infinity;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const idx = r * cols + c;
+          if (c + 1 < cols) {
+            worst = Math.min(worst, seamH[order[idx]][order[idx + 1]]);
+          }
+          if (r + 1 < rows) {
+            worst = Math.min(worst, seamV[order[idx]][order[idx + cols]]);
+          }
+        }
+      }
+      return worst;
+    };
+
+    let best = null;
+
+    if (n <= 6) {
+      // 6枚以下は従来の全順列探索
+      const perms = permutations(n);
+      for (const { cols, rows } of layouts) {
+        for (const order of perms) {
+          const quality = scoreOrder(order, cols, rows);
+          // 投稿された順番どおりであることが多いので、同点なら元の順を優先する
+          const isIdentity = order.every((v, i) => v === i);
+          const weighted = quality + (isIdentity ? IDENTITY_BONUS : 0);
+          if (!best || weighted > best.weighted) {
+            best = { cols, rows, order, quality, weighted };
+          }
+        }
+      }
+    } else {
+      // 7枚〜20枚: よくある並び順パターンを優先し、必要なら枝刈りバックトラッキングで解く
+      for (const { cols, rows } of layouts) {
+        const candidates = [];
+        // 1. 投稿順 (左→右, 上→下)
+        candidates.push(Array.from({ length: n }, (_, i) => i));
+        // 2. 完全逆順
+        candidates.push(Array.from({ length: n }, (_, i) => n - 1 - i));
+        // 3. 各行右→左 (漫画順)
+        if (cols > 1) {
+          const rtl = [];
+          for (let r = 0; r < rows; r++) {
+            for (let c = cols - 1; c >= 0; c--) rtl.push(r * cols + c);
+          }
+          candidates.push(rtl);
+        }
+        // 4. 列優先 (上→下, 左→右)
+        if (cols > 1 && rows > 1) {
+          const colMajor = [];
+          for (let r = 0; r < rows; r++) {
+            for (let c = 0; c < cols; c++) colMajor.push(c * rows + r);
+          }
+          candidates.push(colMajor);
+        }
+
+        for (const order of candidates) {
+          const quality = scoreOrder(order, cols, rows);
+          const isIdentity = order.every((v, i) => v === i);
+          const weighted = quality + (isIdentity ? IDENTITY_BONUS : 0);
+          if (!best || weighted > best.weighted) {
+            best = { cols, rows, order, quality, weighted };
+          }
+        }
+
+        // 一般的なパターンで十分な品質(0.7以上)が見つからなかった場合、枝刈りバックトラッキングを試す
+        if (!best || best.quality < 0.7) {
+          const found = solveLayoutBacktrack(cols, rows, n, seamH, seamV, need, best ? best.quality : -Infinity);
+          if (found && found.order) {
+            const isIdentity = found.order.every((v, i) => v === i);
+            const weighted = found.quality + (isIdentity ? IDENTITY_BONUS : 0);
+            if (!best || weighted > best.weighted) {
+              best = { cols, rows, order: found.order, quality: found.quality, weighted };
+            }
+          }
+        }
+      }
+    }
+
     log("best layout", best);
-    // 2枚だけのときは継ぎ目が1本しかなく誤判定しやすいので厳しめにする
-    const need = settings.minQuality + (n === 2 ? 0.1 : 0);
     if (!best || best.quality < need) return null;
     return best;
   }
@@ -412,13 +546,33 @@
     return null;
   }
 
+  // <a> タグに対応する <img> 要素を探す。
+  // 4枚までのグリッド表示では <a> の内側に <img> があるが、
+  // 5枚以上のカルーセル表示では <a> は前面の透明オーバーレイリンクになり、
+  // <img> は兄弟要素または共通の親セル内に置かれる。
+  function findMediaImg(a) {
+    let img = a.querySelector('img[src*="pbs.twimg.com/media/"]');
+    if (img) return img;
+
+    let p = a.parentElement;
+    for (let depth = 0; depth < 3 && p && p !== document.body; depth++) {
+      if (p.querySelectorAll('a[href*="/photo/"]').length > 1) break;
+      img = p.querySelector('img[src*="pbs.twimg.com/media/"]');
+      if (img) return img;
+      p = p.parentElement;
+    }
+    return null;
+  }
+
   // メディアは「高さを確保するだけの入れ物」に包まれているので、
   // 画像しか含まない一番外側の要素まで遡る。ここを隠さないと空白が残る。
   function mediaBlock(container, anchorCount) {
     let node = container;
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 8; i++) {
       const p = node.parentElement;
       if (!p || p === document.body) break;
+      if (p.querySelector('[data-testid="tweetText"]')) break;   // 本文テキストを含み始めた
+      if (p.querySelector('[data-testid="like"]')) break;        // アクションバーを含み始めた
       if (p.innerText && p.innerText.trim()) break;              // 本文やボタンを含み始めた
       const hrefs = new Set([...p.querySelectorAll('a[href*="/photo/"]')].map(a => a.getAttribute("href")));
       if (hrefs.size !== anchorCount) break;  // 別の投稿の画像まで含み始めた
@@ -428,15 +582,28 @@
     return node;
   }
 
+  const hostIds = new WeakMap();
+  let nextHostId = 1;
+  function getHostId(node) {
+    let id = hostIds.get(node);
+    if (!id) { id = nextHostId++; hostIds.set(node, id); }
+    return id;
+  }
+
   function collectGroups() {
     const groups = new Map();
     for (const a of document.querySelectorAll('a[href*="/photo/"]')) {
       if (a.closest(".xcat-root")) continue;
-      const img = a.querySelector('img[src*="pbs.twimg.com/media/"]');
+      const img = findMediaImg(a);
       if (!img) continue;
       const m = a.getAttribute("href").match(/^(.*\/status\/(\d+))\/photo\/\d+/);
       if (!m) continue;
-      const key = m[1];
+
+      // 画面内に同じツイートが複数表示される場合（リツイート、引用、スレッド等）に
+      // アンカーが混ざらないよう、直近の article またはカルーセルコンテナごとにグループを分離
+      const host = a.closest("article") || a.closest('[data-testid="tweet"]') || a.closest(".group\\/carousel") || document.body;
+      const key = `${m[1]}@${getHostId(host)}`;
+
       if (!groups.has(key)) groups.set(key, { statusId: m[2], anchors: [], imgs: [] });
       const g = groups.get(key);
       if (g.imgs.some(i => mediaKey(i.src) === mediaKey(img.src))) continue; // 重複(仮想スクロール等)
@@ -456,9 +623,13 @@
 
     const prev = handled.get(container);
     if (prev && prev.root && prev.root.isConnected) {
-      // Xの再描画で表示が戻ってしまった場合だけ当て直す
-      if (prev.cols) prev.block.classList.toggle("xcat-hidden", prev.merged);
-      return;
+      if (prev.srcs && prev.srcs.length === imgs.length) {
+        // Xの再描画で表示が戻ってしまった場合だけ当て直す
+        if (prev.cols) prev.block.classList.toggle("xcat-hidden", prev.merged);
+        return;
+      }
+      // 枚数が増加した場合（カルーセルの遅延読み込み等）は古い表示を破棄して再実行
+      prev.root.remove();
     }
     if (prev && prev.pending) return;
     handled.set(container, { pending: true });

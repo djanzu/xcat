@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "xcat - X 分割画像の連結",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "X(Twitter)で横並びに投稿された分割画像を、継ぎ目を検出して1枚に連結して表示します。",
   "icons": {
     "16": "icons/icon16.png",
