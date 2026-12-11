@@ -7,8 +7,15 @@
     minQuality: 0.35,     // 継ぎ目の一致度の下限(大きいほど厳しい / -1.0〜1.0)
     maxImages: 20,        // 連結対象にする最大枚数
     displayName: "large", // 表示に使う解像度 (small/medium/large/orig)
+    cleanShareLink: true, // 共有リンクコピー時に不要なクエリを除去する
   };
   let settings = { ...DEFAULTS };
+
+  function syncShareCleanFlag() {
+    if (document.documentElement) {
+      document.documentElement.dataset.xcatCleanShare = settings.cleanShareLink ? "1" : "0";
+    }
+  }
 
   const SAMPLES = 160;      // 継ぎ目を比較するサンプル点数
   const RAW_PENALTY = 250;  // 生の色差 1 あたりの減点の逆数
@@ -711,13 +718,16 @@
   if (store?.sync) {
     store.sync.get(DEFAULTS, (stored) => {
       settings = { ...DEFAULTS, ...stored };
+      syncShareCleanFlag();
       start();
     });
     store.onChanged.addListener((changes, area) => {
       if (area !== "sync") return;
       for (const k of Object.keys(changes)) settings[k] = changes[k].newValue;
+      syncShareCleanFlag();
     });
   } else {
+    syncShareCleanFlag();
     start();
   }
 })();

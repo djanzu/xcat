@@ -14,6 +14,10 @@
   <h1>xcat - 分割画像の連結</h1>
   <label><input type="checkbox" id="autoMerge"> 自動で連結表示にする</label>
   <label>
+    <input type="checkbox" id="cleanShareLink"> 共有リンクの不要なクエリを除去する
+    <div class="hint">「共有 → リンクをコピー」で ?s=20 などを自動で取り除きます（即時反映）。</div>
+  </label>
+  <label>
     判定の厳しさ: <output id="thOut"></output>
     <input type="range" id="minQuality" min="0.1" max="0.7" step="0.05">
     <div class="hint">大きいほど厳しく、関係ない画像を連結しにくくなります。分割画像が連結されないときは小さくしてください。</div>
